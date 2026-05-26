@@ -1,71 +1,92 @@
 # mibato-signalk-plugin
 
-Mibato recorder/sync-agent voor SignalK. Draait op de SignalK-server aan boord
-(BYO-hardware: OpenPlotter/Pi, raw SignalK; Venus OS afhankelijk van discovery D1).
-Buffert vaartuigdata lokaal, schoont op/downsamplet, en synct device-initiated naar
-de Mibato centrale server.
+> **Beta.** Deze plugin werkt tegen de beta-omgeving van Mibato
+> (`https://beta.mibato.app`). Functioneel compleet en stabiel, maar nog geen
+> productie-release. Pairing-codes, opgeslagen data en API-contracten kunnen
+> tijdens de testfase nog wijzigen. Een productie-release volgt zodra `mibato.app`
+> live is.
 
-> **Dom van opzet:** deze plugin kent geen "tocht" en levert geen live data aan de
-> app (de app leest live SignalK direct over de LAN). Hij doet alleen
-> **bufferen · opschonen · syncen**. Trip-segmentatie en analyse gebeuren centraal.
+Mibato-plugin voor SignalK. Slaat lokaal vaartuigdata op en synct die naar je
+Mibato-account op [beta.mibato.app](https://beta.mibato.app).
 
-## Ontwerp / governance
+## Installeren
 
-- `WP-mibato-signalk-plugin.md` — functioneel ontwerp, vergrendelde principes, open
-  beslissingen (O1–O6), risico's, discovery-gates (D1/D2/D4)
-- `WP-mibato-signalk-plugin-detail.md` — implementeerbaar detail (SQLite-DDL,
-  downsample-algoritme, sync-protocol, pairing-state-machine, token-lifecycle)
+In de SignalK-admin UI:
 
-Begin een Claude Code-sessie met die WP's als scope en gebruik de fase-gates als
-review-checkpoints (plan-mode).
+1. **Server → Appstore → Available** — zoek op **Mibato** en klik **Install**.
+2. **Server → Restart**.
 
-## Structuur
-
-```
-index.js              plugin-contract { id, name, schema, start, stop }
-lib/store.js          SQLite (WAL) + DDL  — §A.1
-lib/downsampler.js    opschonen + change-based/window downsample — §A.2  [af]
-lib/recorder.js       subscribe self-vessel → samples — §A.2 / §3.2  [subscription = D2]
-lib/syncer.js         device-initiated batch-push, idempotent + resumable — §A.3
-lib/pairing.js        koppelcode-flow + token-lifecycle — §B
-test/synthetic-deltas.js  synthetische "zeildag" generator — §C.3
-test/fake-signalk.js      lokaal harnas (downsample-pijplijn) — §C.3
-test/downsampler.test.js  unit-tests (node --test)
-```
-
-`[af]` = uitgewerkt. De rest is gestubd met TODO-verwijzingen naar de WP-secties.
-
-## Aan de slag (in WSL)
+Of handmatig vanaf de commandline op je SignalK-server:
 
 ```bash
-cd ~/mibato-signalk-plugin
-npm install            # better-sqlite3 is een native module → build-essential + python3 vereist
-npm test               # unit-tests op de downsample-logica (draait groen)
-npm run harness        # synthetische zeildag door de downsample-pijplijn + volumegevoel (D4)
+cd ~/.signalk
+npm install mibato-signalk-plugin
 ```
 
-> **build-essential:** `better-sqlite3` compileert native. Bij build-fouten:
+Daarna SignalK herstarten.
+
+## Koppelen
+
+1. **Server → Plugin Config → Mibato → Active aanzetten → Submit**.
+2. Open `http://<jouw-signalk-host>:3000/plugins/mibato-signalk-plugin/pair`. Hier
+   verschijnt een koppelcode in de vorm `MIB-XXXXXXXX`.
+3. Open de Mibato-app, ga naar de boot en kies **SignalK koppelen**. Voer de code
+   in. Status flipt automatisch naar *Gekoppeld* in beide schermen.
+
+Tokens worden langlevend opgeslagen in de plugin-data-dir van SignalK. Loskoppelen
+kan via de pairing-pagina of via *Loskoppelen* in de app.
+
+## Privacy & data
+
+- **Welke SignalK-paden** worden gelogd: positie, SOG, COG, heading (true en
+  magnetisch), STW (speed through water), depth, wind (apparent en true), en
+  watertemperatuur.
+- **Naar waar** gaat de data: `https://beta.mibato.app/api/ingest` over HTTPS.
+- **Geen inbound:** de plugin opent geen poorten en accepteert geen verbindingen
+  van buitenaf. Alle communicatie is uitgaand en door de plugin geïnitieerd.
+- **Lokale buffer:** een SQLite-bestand in de plugin-data-dir bewaart samples
+  ~14 dagen na bevestigde sync, zodat een offline-passage geen data verliest.
+- **Device-token:** een langlevend access-token wordt na koppeling lokaal
+  opgeslagen. Het is alleen geldig voor ingest van jouw boot en server-side
+  intrekbaar.
+- **Geen PII:** samples bevatten alleen vaartuigwaarden, geen identificerende
+  gegevens. Het device-fingerprint dat bij koppeling wordt gestuurd is een hash
+  van `hostname + willekeurige bytes` en niet teruggeleid naar persoonlijke
+  identiteit.
+
+## Troubleshooting
+
+- **Plugin niet zichtbaar na install** — Server → Restart.
+- **`NODE_MODULE_VERSION`-mismatch bij start** — Node-versie van SignalK
+  verschilt van die waaronder `better-sqlite3` gebouwd is. Fix:
+  `cd ~/.signalk && npm rebuild better-sqlite3` onder dezelfde Node als
+  SignalK gebruikt.
+- **Status blijft op "Niet gekoppeld"** — controleer of `https://beta.mibato.app`
+  bereikbaar is en of de plugin-config het juiste **server**-veld heeft staan.
+- **Koppelcode niet zichtbaar** — ververs de pairing-pagina. Codes verlopen
+  na 10 minuten en worden automatisch vernieuwd.
+- **Geen sync (status toont 0 posities)** — wacht de push-interval af of kijk
+  in het SignalK-server-log op regels die met `mibato sync:` beginnen.
+
+## Voor ontwikkelaars
+
+```bash
+git clone https://github.com/barhee77/mibato-signalk-plugin
+cd mibato-signalk-plugin
+npm install
+npm test         # unit-tests
+npm run harness  # synthetische zeildag door de downsample-pijplijn
+```
+
+Lokaal tegen je eigen SignalK-server testen:
+
+```bash
+cd ~/.signalk
+npm install /pad/naar/mibato-signalk-plugin
+```
+
+Daarna SignalK herstarten — wijzigingen in de plugin-source worden bij elke
+restart opgepikt (symlink-install).
+
+> `better-sqlite3` compileert native. Bij build-fouten:
 > `sudo apt install build-essential python3`.
-
-## Dev-loop vs. deploy-target
-
-- **Dev (hier, WSL):** ontwikkel + test tegen het lokale harnas en straks een
-  lokale `signalk-server`-instantie. Dit is **niet** waar de plugin productie-draait.
-- **Deploy:** de plugin draait op de SignalK-box aan boord. Distributie via npm +
-  SignalK-Appstore (keyword `signalk-node-server-plugin`). **Let op:** de Appstore
-  vereist een publiceerbaar (public npm) package — `package.json` staat nu op
-  `private: true` om per ongeluk publiceren te voorkomen. Licentie + publicatie
-  bewust later beslissen.
-
-## Eerst beslissen (vóór Fase 2)
-
-- **O1** bronselectie: leun op SignalK / eigen UI / hybride (aanbeveling: hybride).
-- Bevestig de **§A.2-drempels** (25 m / 15° / 30 s / 60 s) als startwaarde; D4 valideert.
-
-## Volgorde
-
-Fase 1 (recorder + store + harnas) kan meteen starten — hangt niet af van D1 (Venus)
-of pairing. Daarna Fase 2 (pairing), 3 (sync), 4 (bronselectie). Zie hoofd-WP §8.
-
----
-© BJIT Advies BV — niet openbaar.

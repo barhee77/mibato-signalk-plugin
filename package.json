@@ -1,22 +1,35 @@
 {
   "name": "mibato-signalk-plugin",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Mibato recorder/sync-agent voor SignalK — buffert, schoont op en synct vaartuigdata naar de Mibato centrale server.",
   "keywords": [
     "signalk-node-server-plugin",
     "mibato"
   ],
   "main": "index.js",
-  "private": true,
-  "//private": "Op private gezet zodat npm niet per ongeluk publiceert. Appstore-distributie vereist publiceerbaar (public npm) + licentiekeuze — bewust later (zie README).",
+  "files": [
+    "index.js",
+    "lib/",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/barhee77/mibato-signalk-plugin.git"
+  },
+  "homepage": "https://github.com/barhee77/mibato-signalk-plugin#readme",
+  "bugs": {
+    "url": "https://github.com/barhee77/mibato-signalk-plugin/issues"
+  },
   "scripts": {
     "test": "node --test test/*.test.js",
     "harness": "node test/fake-signalk.js"
   },
   "author": "BJIT Advies BV",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "engines": {
-    "node": ">=18"
+    "node": ">=18 <23"
   },
   "dependencies": {
     "better-sqlite3": "^11.0.0"

@@ -4,10 +4,9 @@
 // object teruggeeft met { id, name, description, schema, start, stop }.
 // SignalK laadt deze module en rendert `schema` als config-UI.
 //
-// LET OP (D2): de exacte subscription-API en data-dir-helper hieronder zijn
-// gemarkeerd met TODO — bevestig de letterlijke signatures tegen de huidige
-// SignalK-server plugin-docs vóór implementatie. Dit bestand legt de structuur
-// vast, niet de definitieve API-calls.
+// Cadens-instellingen komen NIET uit dit schema — die worden server-side per
+// boot beheerd en via de ingest-response naar de plugin gepushed (zie
+// lib/runtime-config.js).
 //
 // Governance: WP-mibato-signalk-plugin.md (functioneel) +
 //             WP-mibato-signalk-plugin-detail.md (implementatie).
@@ -15,7 +14,9 @@
 const { openStore } = require('./lib/store');
 const { Recorder } = require('./lib/recorder');
 const { Syncer } = require('./lib/syncer');
+const { RuntimeConfig } = require('./lib/runtime-config');
 const pairing = require('./lib/pairing');
+const pairingRouter = require('./lib/pairing-router');
 
 module.exports = function (app) {
   const plugin = {};
@@ -24,23 +25,16 @@ module.exports = function (app) {
   plugin.description =
     'Buffert, schoont op en synct vaartuigdata naar de Mibato centrale server.';
 
-  // Config-UI. Pairing-state is read-only (de plugin beheert het zelf via de
-  // koppelcode-flow); bronselectie hangt af van beslissing O1.
   plugin.schema = {
     type: 'object',
     properties: {
-      pairingStatus: {
+      server: {
         type: 'string',
-        title: 'Koppelstatus',
-        description: 'Beheerd door de plugin (UNPAIRED / PAIRING / PAIRED / REPAIRING).',
-        readOnly: true,
-      },
-      // O1 — bronselectie. Default: leun op SignalK; vraag alleen bij ambiguïteit.
-      // Concreet schema afhankelijk van de O1-keuze; hier als placeholder.
-      sources: {
-        type: 'object',
-        title: 'Bronnen (O1 — nog te beslissen)',
-        properties: {},
+        title: 'Mibato server',
+        description:
+          'Base URL van de Mibato-server. Beta: https://beta.mibato.app. Voor lokale dev een eigen URL invullen.',
+        default: pairing.DEFAULT_SERVER,
+        format: 'uri',
       },
     },
   };
@@ -50,33 +44,47 @@ module.exports = function (app) {
   plugin.start = function (options) {
     app.debug && app.debug('Mibato plugin start');
 
-    // Durable lokale opslag (SQLite). Pad via de SignalK data-dir-helper.
-    // TODO(D2): bevestig de data-dir-API (bv. app.getDataDirPath()).
     const dataDir = typeof app.getDataDirPath === 'function'
       ? app.getDataDirPath()
       : __dirname; // fallback voor het lokale harnas
     const store = openStore(dataDir);
 
-    const recorder = new Recorder({ app, store, options });
-    const syncer = new Syncer({ app, store, getToken: () => pairing.getToken(store) });
+    const server = (options && options.server) || pairing.DEFAULT_SERVER;
+    const runtimeConfig = new RuntimeConfig(store);
 
-    recorder.start(); // abonneert op self-vessel paden, schrijft opgeschoonde samples
-    syncer.start();    // device-initiated batch-push, idempotent + resumable
+    const recorder = new Recorder({ app, store, options, runtimeConfig });
+    const syncer = new Syncer({
+      app, store, getToken: () => pairing.getToken(store), server, runtimeConfig,
+    });
+    const pairingRunner = new pairing.PairingRunner({ app, store, server });
 
-    runtime = { store, recorder, syncer };
+    recorder.start();
+    syncer.start();
+    pairingRunner.start().catch((e) => {
+      app.error && app.error('PairingRunner.start error: ' + e.message);
+    });
+
+    runtime = { store, recorder, syncer, pairingRunner, server, runtimeConfig };
   };
 
   plugin.stop = function () {
     app.debug && app.debug('Mibato plugin stop');
     if (!runtime) return;
+    runtime.pairingRunner.stop();
     runtime.recorder.stop();
     runtime.syncer.stop();
-    runtime.store.close(); // WAL-checkpoint + nette sluiting
+    runtime.store.close();
     runtime = null;
   };
 
-  // (Optioneel) HTTP-routes voor de pairing-flow in de SignalK-admin-context.
-  // plugin.registerWithRouter = function (router) { pairing.mountRoutes(router, app); };
+  // Admin-pagina voor pairing: /plugins/mibato-signalk-plugin/pair
+  plugin.registerWithRouter = function (router) {
+    pairingRouter.mountRoutes(router, {
+      get store() { return runtime && runtime.store; },
+      get runner() { return runtime && runtime.pairingRunner; },
+      get server() { return runtime && runtime.server; },
+    });
+  };
 
   return plugin;
 };
